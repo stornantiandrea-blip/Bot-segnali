@@ -1,0 +1,18 @@
+name: trova-chat-id
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: stampa chat id
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+        run: |
+          curl -s "https://api.telegram.org/bot${TELEGRAM_TOKEN}/getUpdates" | python3 -c "
+          import sys, json
+          d = json.load(sys.stdin)
+          print('Risposta ok:', d.get('ok'))
+          ids = {u['message']['chat']['id'] for u in d.get('result', []) if 'message' in u}
+          print('CHAT ID:', ids if ids else 'nessuno: scrivi ciao al bot e rilancia')
+          "
