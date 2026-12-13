@@ -20,9 +20,12 @@ SYMBOLS = {
     "NATGAS": "NG=F",
 }
 
+TIMEFRAMES = [
+    {"tf": "1m", "interval": "1m", "range": "5d", "htf": "5min", "minutes": 1},
+    {"tf": "30m", "interval": "30m", "range": "60d", "htf": "4h", "minutes": 30},
+]
 EMA_FAST = 10
 EMA_SLOW = 20
-HTF = "5min"
 USE_OPP = True
 GAP_MULT = 0.65
 MAX_AGE = 60
@@ -31,18 +34,18 @@ STATE_FILE = "last_signal.json"
 TZ = ZoneInfo("Europe/Rome")
 
 
-def fetch(ticker):
+def fetch(ticker, tfc):
     r = requests.get(
         f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
-        params={"interval": "1m", "range": "5d"},
+        params={"interval": tfc["interval"], "range": tfc["range"]},
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=20,
     )
     r.raise_for_status()
-    return parse_chart(r.json())
+    return parse_chart(r.json(), tfc["minutes"])
 
 
-def parse_chart(data):
+def parse_chart(data, minutes):
     res = data["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
     df = pd.DataFrame(
@@ -50,14 +53,14 @@ def parse_chart(data):
         index=pd.to_datetime(res["timestamp"], unit="s", utc=True),
     ).dropna()
     now = pd.Timestamp.now(tz="UTC")
-    return df[df.index + pd.Timedelta(minutes=1) <= now]
+    return df[df.index + pd.Timedelta(minutes=minutes) <= now]
 
 
-def htf_emas(df):
-    c5 = df["Close"].resample(HTF).last().dropna()
+def htf_emas(df, htf):
+    c5 = df["Close"].resample(htf).last().dropna()
     e_fast = c5.ewm(span=EMA_FAST, adjust=False).mean().shift(1)
     e_slow = c5.ewm(span=EMA_SLOW, adjust=False).mean().shift(1)
-    key = df.index.floor(HTF)
+    key = df.index.floor(htf)
     return e_fast.reindex(key).to_numpy(), e_slow.reindex(key).to_numpy()
 
 
@@ -69,12 +72,12 @@ def atr14(df):
     return tr.ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
 
 
-def compute_signals(df):
+def compute_signals(df, htf):
     o = df["Open"].to_numpy()
     h = df["High"].to_numpy()
     l = df["Low"].to_numpy()
     c = df["Close"].to_numpy()
-    e10, e20 = htf_emas(df)
+    e10, e20 = htf_emas(df, htf)
     atr = atr14(df)
     idx = df.index
 
@@ -243,7 +246,7 @@ def format_msg(s):
     icon = "🟢" if s["side"] == "BUY" else "🔴"
     t = s["ts"].tz_convert(TZ).strftime("%d/%m %H:%M")
     return (
-        f"{icon} {s['side']} {s['name']} 1m\n"
+        f"{icon} {s['side']} {s['name']} {s['tf']}\n"
         f"Prezzo: {s['price']:.2f}\n"
         f"Tipo: {s['kind']}\n"
         f"Rettangolo: {s['box_low']:.2f} - {s['box_high']:.2f}\n"
@@ -265,33 +268,36 @@ def save_state(state):
         json.dump(state, f)
 
 
-def run_symbol(name, ticker, state):
-    df = fetch(ticker)
+def run_symbol(name, ticker, tfc, state):
+    key = f"{name}|{tfc['tf']}"
+    df = fetch(ticker, tfc)
     if df is None or len(df) < 200:
-        print(name, "dati insufficienti")
+        print(key, "dati insufficienti")
         return
     last_bar = df.index[-1]
-    if pd.Timestamp.now(tz="UTC") - last_bar > pd.Timedelta(minutes=10):
-        print(name, "mercato fermo, ultima candela:", last_bar)
+    if pd.Timestamp.now(tz="UTC") - last_bar > pd.Timedelta(minutes=tfc["minutes"] + 10):
+        print(key, "mercato fermo, ultima candela:", last_bar)
         return
-    stored = pd.Timestamp(state[name]) if name in state else None
-    for s in compute_signals(df):
+    stored = pd.Timestamp(state[key]) if key in state else None
+    for s in compute_signals(df, tfc["htf"]):
         recent = s["ts"] >= last_bar - pd.Timedelta(minutes=RECENT_MIN)
         new = stored is None or s["ts"] > stored
         if recent and new:
             s["name"] = name
+            s["tf"] = tfc["tf"]
             send(format_msg(s))
-            state[name] = s["ts"].isoformat()
-            print("inviato", name, s["side"], s["ts"])
+            state[key] = s["ts"].isoformat()
+            print("inviato", key, s["side"], s["ts"])
 
 
 def run_once():
     state = load_state()
     for name, ticker in SYMBOLS.items():
-        try:
-            run_symbol(name, ticker, state)
-        except Exception as e:
-            print(name, "errore:", e)
+        for tfc in TIMEFRAMES:
+            try:
+                run_symbol(name, ticker, tfc, state)
+            except Exception as e:
+                print(name, tfc["tf"], "errore:", e)
     save_state(state)
 
 
