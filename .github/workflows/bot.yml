@@ -1,73 +1,32 @@
-import json
-import os
-import sys
-import time
-from zoneinfo import ZoneInfo
-
-import numpy as np
-import pandas as pd
-import requests
-
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-SYMBOLS = {
-    "XAUUSD": "GC=F",
-    "BTCUSD": "BTC-USD",
-    "ETHUSD": "ETH-USD",
-    "NAS100": "NQ=F",
-    "US30": "YM=F",
-    "SPOTCRUDE": "CL=F",
-    "NATGAS": "NG=F",
-}
-
-EMA_FAST = 10
-EMA_SLOW = 20
-HTF = "5min"
-USE_OPP = True
-GAP_MULT = 0.65
-MAX_AGE = 60
-RECENT_MIN = int(os.environ.get("RECENT_MIN", "2"))
-STATE_FILE = "last_signal.json"
-TZ = ZoneInfo("Europe/Rome")
-
-
-def fetch(ticker):
-    r = requests.get(
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
-        params={"interval": "1m", "range": "5d"},
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=20,
-    )
-    r.raise_for_status()
-    return parse_chart(r.json())
-
-
-def parse_chart(data):
-    res = data["chart"]["result"][0]
-    q = res["indicators"]["quote"][0]
-    df = pd.DataFrame(
-        {"Open": q["open"], "High": q["high"], "Low": q["low"], "Close": q["close"]},
-        index=pd.to_datetime(res["timestamp"], unit="s", utc=True),
-    ).dropna()
-    now = pd.Timestamp.now(tz="UTC")
-    return df[df.index + pd.Timedelta(minutes=1) <= now]
-
-
-def htf_emas(df):
-    c5 = df["Close"].resample(HTF).last().dropna()
-    e_fast = c5.ewm(span=EMA_FAST, adjust=False).mean().shift(1)
-    e_slow = c5.ewm(span=EMA_SLOW, adjust=False).mean().shift(1)
-    key = df.index.floor(HTF)
-    return e_fast.reindex(key).to_numpy(), e_slow.reindex(key).to_numpy()
-
-
-def atr14(df):
-    pc = df["Close"].shift(1)
-    tr = pd.concat(
-        [df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()], axis=1
-    ).max(axis=1)
-    return tr.ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
-
-
-def compute_signals(df):
-    o = df["Open"].to_numpy
+name: bot-segnali
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: bot
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python bot.py --once
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RECENT_MIN: "15"
+      - name: salva stato
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add last_signal.json || true
+          git diff --cached --quiet || (git commit -m "stato" && git push)
