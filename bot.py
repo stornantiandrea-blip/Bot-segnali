@@ -224,12 +224,19 @@ def send(text):
     if not TOKEN or not CHAT_ID:
         print("[manca TELEGRAM_TOKEN/TELEGRAM_CHAT_ID]\n" + text)
         return
-    r = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        data={"chat_id": CHAT_ID, "text": text},
-        timeout=15,
-    )
-    r.raise_for_status()
+    for chat in CHAT_ID.split(","):
+        chat = chat.strip()
+        if not chat:
+            continue
+        try:
+            r = requests.post(
+                f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                data={"chat_id": chat, "text": text},
+                timeout=15,
+            )
+            r.raise_for_status()
+        except Exception as e:
+            print("invio fallito a", chat, e)
 
 
 def format_msg(s):
