@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import time
@@ -9,7 +10,15 @@ import requests
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-SYMBOL = os.environ.get("SYMBOL", "GC=F")
+SYMBOLS = {
+    "XAUUSD": "GC=F",
+    "BTCUSD": "BTC-USD",
+    "ETHUSD": "ETH-USD",
+    "NAS100": "NQ=F",
+    "US30": "YM=F",
+    "SPOTCRUDE": "CL=F",
+    "NATGAS": "NG=F",
+}
 
 EMA_FAST = 10
 EMA_SLOW = 20
@@ -18,13 +27,13 @@ USE_OPP = True
 GAP_MULT = 0.65
 MAX_AGE = 60
 RECENT_MIN = int(os.environ.get("RECENT_MIN", "2"))
-STATE_FILE = "last_signal.txt"
+STATE_FILE = "last_signal.json"
 TZ = ZoneInfo("Europe/Rome")
 
 
-def fetch():
+def fetch(ticker):
     r = requests.get(
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{SYMBOL}",
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
         params={"interval": "1m", "range": "5d"},
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=20,
@@ -227,7 +236,7 @@ def format_msg(s):
     icon = "🟢" if s["side"] == "BUY" else "🔴"
     t = s["ts"].tz_convert(TZ).strftime("%d/%m %H:%M")
     return (
-        f"{icon} {s['side']} oro 1m ({SYMBOL})\n"
+        f"{icon} {s['side']} {s['name']} 1m\n"
         f"Prezzo: {s['price']:.2f}\n"
         f"Tipo: {s['kind']}\n"
         f"Rettangolo: {s['box_low']:.2f} - {s['box_high']:.2f}\n"
@@ -236,40 +245,53 @@ def format_msg(s):
     )
 
 
-def load_last():
+def load_state():
     try:
         with open(STATE_FILE) as f:
-            return pd.Timestamp(f.read().strip())
+            return json.load(f)
     except Exception:
-        return None
+        return {}
 
 
-def save_last(ts):
+def save_state(state):
     with open(STATE_FILE, "w") as f:
-        f.write(ts.isoformat())
+        json.dump(state, f)
 
 
-def run_once():
-    df = fetch()
+def run_symbol(name, ticker, state):
+    df = fetch(ticker)
     if df is None or len(df) < 200:
-        print("dati insufficienti")
+        print(name, "dati insufficienti")
         return
     last_bar = df.index[-1]
     if pd.Timestamp.now(tz="UTC") - last_bar > pd.Timedelta(minutes=10):
-        print("mercato fermo, ultima candela:", last_bar)
+        print(name, "mercato fermo, ultima candela:", last_bar)
         return
-    stored = load_last()
+    stored = pd.Timestamp(state[name]) if name in state else None
     for s in compute_signals(df):
         recent = s["ts"] >= last_bar - pd.Timedelta(minutes=RECENT_MIN)
         new = stored is None or s["ts"] > stored
         if recent and new:
+            s["name"] = name
             send(format_msg(s))
-            save_last(s["ts"])
-            print("inviato", s["side"], s["ts"])
+            state[name] = s["ts"].isoformat()
+            print("inviato", name, s["side"], s["ts"])
+
+
+def run_once():
+    state = load_state()
+    for name, ticker in SYMBOLS.items():
+        try:
+            run_symbol(name, ticker, state)
+        except Exception as e:
+            print(name, "errore:", e)
+    save_state(state)
 
 
 def main():
     if "--once" in sys.argv:
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send("Bot collegato: controllo manuale eseguito")
         run_once()
         return
     send("Bot avviato: strategia MTF EMA 10/20 v2")
